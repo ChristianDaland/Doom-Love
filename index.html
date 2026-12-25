@@ -105,24 +105,30 @@
       border: 2px solid rgba(170, 230, 255, 0.8);
       background: rgba(60, 175, 255, 0.28);
     }
+    #turnBtn {
+      right: 38px;
+      bottom: 142px;
+      width: 72px;
+      height: 72px;
+      font-size: 12px;
+      border: 2px solid rgba(255, 220, 130, 0.8);
+      background: rgba(255, 190, 60, 0.25);
+    }
     #moveHint {
       position: fixed;
-      left: 20px;
+      left: 24px;
       bottom: 24px;
-      width: 132px;
-      height: 92px;
-      border-radius: 22px;
-      border: 1px dashed rgba(255, 160, 215, 0.45);
-      background: rgba(255, 255, 255, 0.04);
-      color: rgba(255, 214, 238, 0.75);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      font-size: 12px;
-      font-weight: 700;
+      width: 150px;
+      height: 150px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 160, 215, 0.55);
+      background: rgba(255, 255, 255, 0.07);
+      color: rgba(255, 214, 238, 0.85);
+      font-size: 20px;
       pointer-events: none;
     }
+    #moveHint.hidden { display: none; }
+    #moveHint span { position: absolute; transform: translate(-50%, -50%); }
 
     #overlay {
       position: fixed;
@@ -165,14 +171,20 @@
   <div id="crosshair">♡</div>
   <div id="quips"></div>
 
-  <div id="moveHint">Venstre: Gå<br>Høyre: Sikt</div>
+  <div id="moveHint">
+    <span style="left:50%;top:14%">▲</span>
+    <span style="left:50%;top:86%">▼</span>
+    <span style="left:14%;top:50%">◀</span>
+    <span style="left:86%;top:50%">▶</span>
+  </div>
+  <button id="turnBtn" class="padBtn" type="button">SNU</button>
   <button id="pulseBtn" class="padBtn" type="button">PULS</button>
   <button id="fireBtn" class="padBtn" type="button">HJERTER</button>
 
   <div id="overlay">
     <h1 id="title" style="margin:0;font-size:40px;color:#ff69b4;">DOOM-LOVE 3D</h1>
     <p class="sub" id="desc">
-      Ingen kuler – bare rosa hjerter. Dra venstre side for å gå, dra høyre side for å snu kameraet, og finn det store gullhjertet i labyrinten. Du møter bare ett monster om gangen.
+      Ingen kuler – bare rosa hjerter. Bruk styrespaken til venstre: opp og ned for å gå, til sidene for å svinge. SNU vender deg helt rundt. Finn det store gullhjertet i labyrinten. Du møter bare ett monster om gangen.
     </p>
     <button id="startBtn" type="button">Start oppdraget</button>
   </div>
@@ -191,6 +203,8 @@
     const descEl = document.getElementById('desc');
     const startBtn = document.getElementById('startBtn');
     const fireBtn = document.getElementById('fireBtn');
+    const turnBtn = document.getElementById('turnBtn');
+    const moveHint = document.getElementById('moveHint');
     const pulseBtn = document.getElementById('pulseBtn');
 
     const BEST_KEY = 'doom_love_3d_best_v1';
@@ -311,7 +325,7 @@
       hp: 100,
       goal: { x: 1.5, y: 1.5, isGoal: true },
       monstersLeft: 0,
-      player: { x: 1.5, y: 1.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0 },
+      player: { x: 1.5, y: 1.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0, spin: 0 },
       movePad: { active: false, id: null, ox: 0, oy: 0, dx: 0, dy: 0 },
       lookPad: { active: false, id: null, lastX: 0 },
       firing: false,
@@ -380,7 +394,7 @@
       state.score = 0;
       state.wave = 1;
       state.hp = 100;
-      state.player = { x: 1.5, y: 1.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0 };
+      state.player = { x: 1.5, y: 1.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0, spin: 0 };
       state.pulseFlash = 0;
       state.hurtFlash = 0;
       startMaze();
@@ -430,11 +444,37 @@
       }
     }
 
-    // Touch-styring: venstre = bevegelse, høyre = sikt
+    const STICK_R = 65;
+    const TURN_SPEED = 2.6;
+
+    // Dødsone, så små skjevheter i tommelen ikke gir utslag. Myk start, full fart ytterst.
+    function stickValue(v, dead) {
+      const a = Math.max(0, (Math.abs(v) - dead) / (1 - dead));
+      return Math.sign(v) * Math.pow(a, 1.4);
+    }
+
+    // Når du går uten å svinge: rett opp blikket langs gangen og hold deg midt i den
+    function assistWalk(p, dt) {
+      const axis = Math.round(p.angle / (Math.PI / 2)) * (Math.PI / 2);
+      const off = axis - p.angle;
+      if (Math.abs(off) > 0.6) return;
+      p.angle += off * Math.min(1, dt * 4);
+      const pull = Math.min(1, dt * 3);
+      if (Math.abs(Math.cos(axis)) > 0.5) {
+        const y = p.y + (Math.floor(p.y) + 0.5 - p.y) * pull;
+        if (canStand(p.x, y)) p.y = y;
+      } else {
+        const x = p.x + (Math.floor(p.x) + 0.5 - p.x) * pull;
+        if (canStand(x, p.y)) p.x = x;
+      }
+    }
+
+    // Touch-styring: venstre = styrespak (gå og svinge), høyre = finsikting
     canvas.addEventListener('pointerdown', (e) => {
       if (!state.running) return;
       if (e.clientX < w * 0.45 && !state.movePad.active) {
         state.movePad = { active: true, id: e.pointerId, ox: e.clientX, oy: e.clientY, dx: 0, dy: 0 };
+        moveHint.classList.add('hidden');
       } else if (!state.lookPad.active) {
         state.lookPad = { active: true, id: e.pointerId, lastX: e.clientX };
       }
@@ -443,7 +483,7 @@
     canvas.addEventListener('pointermove', (e) => {
       if (!state.running) return;
       if (state.movePad.active && e.pointerId === state.movePad.id) {
-        const maxR = 55;
+        const maxR = STICK_R;
         let dx = e.clientX - state.movePad.ox;
         let dy = e.clientY - state.movePad.oy;
         const d = Math.hypot(dx, dy);
@@ -461,6 +501,7 @@
     function endTouch(e) {
       if (state.movePad.active && e.pointerId === state.movePad.id) {
         state.movePad.active = false; state.movePad.dx = 0; state.movePad.dy = 0;
+        moveHint.classList.remove('hidden');
       }
       if (state.lookPad.active && e.pointerId === state.lookPad.id) {
         state.lookPad.active = false;
@@ -478,6 +519,10 @@
     window.addEventListener('blur', stopFiring);
     document.addEventListener('visibilitychange', () => { if (document.hidden) stopFiring(); });
     pulseBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); triggerPulse(); });
+    turnBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (state.running && !state.player.spin) state.player.spin = Math.PI;
+    });
     startBtn.addEventListener('click', resetGame);
 
     // Eksakt avstand til nærmeste vegg (DDA: hopper fra rutekant til rutekant)
@@ -591,14 +636,20 @@
         if (state.firing) fireHeart();
 
         // Bevegelse
-        const fwd = -state.movePad.dy;
-        const strafe = state.movePad.dx;
-        const moveMag = Math.hypot(fwd, strafe);
-        if (moveMag > 0.05) {
-          const vx = (Math.cos(p.angle) * fwd - Math.sin(p.angle) * strafe) * p.speed * dt;
-          const vy = (Math.sin(p.angle) * fwd + Math.cos(p.angle) * strafe) * p.speed * dt;
+        const fwd = -stickValue(state.movePad.dy, 0.15);
+        const turn = stickValue(state.movePad.dx, 0.25);
+        p.angle += turn * TURN_SPEED * dt;
+        if (p.spin > 0) {
+          const step = Math.min(p.spin, dt * 9);
+          p.angle += step;
+          p.spin -= step;
+        }
+        if (fwd !== 0) {
+          const vx = Math.cos(p.angle) * fwd * p.speed * dt;
+          const vy = Math.sin(p.angle) * fwd * p.speed * dt;
           if (canStand(p.x + vx, p.y)) p.x += vx;
           if (canStand(p.x, p.y + vy)) p.y += vy;
+          if (turn === 0 && p.spin === 0 && !state.lookPad.active) assistWalk(p, dt);
           p.bob += dt * 9;
         }
 
@@ -792,11 +843,11 @@
         ctx.strokeStyle = 'rgba(255,255,255,0.35)';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(state.movePad.ox, state.movePad.oy, 55, 0, Math.PI * 2);
+        ctx.arc(state.movePad.ox, state.movePad.oy, STICK_R, 0, Math.PI * 2);
         ctx.stroke();
         ctx.fillStyle = 'rgba(255,105,180,0.65)';
         ctx.beginPath();
-        ctx.arc(state.movePad.ox + state.movePad.dx * 55, state.movePad.oy + state.movePad.dy * 55, 22, 0, Math.PI * 2);
+        ctx.arc(state.movePad.ox + state.movePad.dx * STICK_R, state.movePad.oy + state.movePad.dy * STICK_R, 26, 0, Math.PI * 2);
         ctx.fill();
       }
 
