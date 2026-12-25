@@ -406,9 +406,32 @@
     canvas.addEventListener('pointercancel', endTouch);
 
     fireBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); state.firing = true; fireHeart(); });
-    fireBtn.addEventListener('pointerup', (e) => { e.stopPropagation(); state.firing = false; });
+    // Stopp skytingen også når systemet avbryter trykket
+    function stopFiring() { state.firing = false; }
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      fireBtn.addEventListener(type, stopFiring);
+    }
+    window.addEventListener('blur', stopFiring);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopFiring(); });
     pulseBtn.addEventListener('pointerdown', (e) => { e.stopPropagation(); triggerPulse(); });
     startBtn.addEventListener('click', resetGame);
+
+    // Eksakt avstand til nærmeste vegg (DDA: hopper fra rutekant til rutekant)
+    function castRay(ox, oy, dirX, dirY) {
+      let mx = Math.floor(ox), my = Math.floor(oy);
+      const stepX = dirX < 0 ? -1 : 1;
+      const stepY = dirY < 0 ? -1 : 1;
+      const deltaX = Math.abs(1 / dirX);
+      const deltaY = Math.abs(1 / dirY);
+      let sideX = dirX === 0 ? Infinity : (dirX < 0 ? ox - mx : mx + 1 - ox) * deltaX;
+      let sideY = dirY === 0 ? Infinity : (dirY < 0 ? oy - my : my + 1 - oy) * deltaY;
+      let dist = 0;
+      while (!isWall(mx, my)) {
+        if (sideX < sideY) { dist = sideX; sideX += deltaX; mx += stepX; }
+        else { dist = sideY; sideY += deltaY; my += stepY; }
+      }
+      return dist;
+    }
 
     function drawHeartSprite(targetCtx, cx, cy, size, fill, stroke) {
       targetCtx.save();
@@ -545,12 +568,7 @@
         const rayAngle = p.angle - fov * 0.5 + (col / renderW) * fov;
         const eyeX = Math.cos(rayAngle);
         const eyeY = Math.sin(rayAngle);
-        let dist = 0;
-        let hit = false;
-        while (!hit && dist < 14) {
-          dist += 0.05;
-          if (isWall(p.x + eyeX * dist, p.y + eyeY * dist)) hit = true;
-        }
+        const dist = castRay(p.x, p.y, eyeX, eyeY);
         const corrDist = Math.max(0.15, dist * Math.cos(rayAngle - p.angle));
         depthBuf[col] = corrDist;
         const wallH = Math.min(renderH * 1.4, renderH / corrDist);
@@ -559,8 +577,8 @@
         offCtx.fillRect(col, (renderH - wallH) * 0.5, 1, wallH);
       }
 
-      // Tegn monstre (sortert bakfra)
-      const sorted = [...state.monsters].sort((a, b) =>
+      // Tegn monstre og hjerter (sortert bakfra)
+      const sorted = [...state.monsters, ...state.hearts].sort((a, b) =>
         Math.hypot(b.x - p.x, b.y - p.y) - Math.hypot(a.x - p.x, a.y - p.y)
       );
       for (const m of sorted) {
@@ -573,9 +591,17 @@
         if (Math.abs(ang) > fov * 0.65 || dist < 0.35) continue;
 
         const screenX = (0.5 + ang / fov) * renderW;
-        const size = Math.min(renderH * 0.9, (renderH * 0.75) / dist) * (m.isBrute ? 1.25 : 1);
         const colIdx = Math.max(0, Math.min(renderW - 1, Math.floor(screenX)));
         if (depthBuf[colIdx] < dist - 0.2) continue;
+
+        // Hjerter i lufta har levetid, det har ikke monstre
+        if (m.life !== undefined) {
+          const heartSize = Math.min(renderH * 0.22, (renderH * 0.2) / dist);
+          drawHeartSprite(offCtx, screenX, renderH * 0.54, heartSize, '#ff69b4', '#ffe3f3');
+          continue;
+        }
+
+        const size = Math.min(renderH * 0.9, (renderH * 0.75) / dist) * (m.isBrute ? 1.25 : 1);
 
         const ratio = m.love / m.maxLove;
         const bodyColor = m.converted ? '#ff9ee0' : (ratio > 0.5 ? '#ff4da6' : (m.isBrute ? '#9b2cff' : '#d6284f'));
