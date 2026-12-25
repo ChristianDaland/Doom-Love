@@ -157,7 +157,7 @@
   <div id="hudTop">
     <div class="pill">Kjærlighet: <span id="score">0</span></div>
     <div class="pill">Rekord: <span id="best">0</span></div>
-    <div class="pill">Bølge: <span id="wave">1</span></div>
+    <div class="pill">Labyrint: <span id="wave">1</span></div>
     <div class="pill">HP: <span id="hp">100</span></div>
     <button id="muteBtn" class="pill" type="button">Lyd: PÅ</button>
   </div>
@@ -172,7 +172,7 @@
   <div id="overlay">
     <h1 id="title" style="margin:0;font-size:40px;color:#ff69b4;">DOOM-LOVE 3D</h1>
     <p class="sub" id="desc">
-      Ingen kuler – bare rosa hjerter. Dra venstre side for å gå, dra høyre side for å snu kameraet, og send monstrene over til den snille siden.
+      Ingen kuler – bare rosa hjerter. Dra venstre side for å gå, dra høyre side for å snu kameraet, og finn det store gullhjertet i labyrinten. Du møter bare ett monster om gangen.
     </p>
     <button id="startBtn" type="button">Start oppdraget</button>
   </div>
@@ -236,19 +236,58 @@
       quipTimer = setTimeout(() => quipEl.classList.remove('show'), 2200);
     }
 
-    // 1 = vegg, 0 = åpent
-    const MAP = [
-      [1,1,1,1,1,1,1,1,1,1,1,1],
-      [1,0,0,0,0,0,0,0,0,0,0,1],
-      [1,0,1,0,0,0,0,0,0,1,0,1],
-      [1,0,1,0,0,1,1,0,0,1,0,1],
-      [1,0,0,0,0,0,0,0,0,0,0,1],
-      [1,0,0,1,0,0,0,0,1,0,0,1],
-      [1,0,0,0,0,0,0,0,0,0,0,1],
-      [1,0,1,0,0,1,1,0,0,1,0,1],
-      [1,0,0,0,0,0,0,0,0,0,0,1],
-      [1,1,1,1,1,1,1,1,1,1,1,1]
-    ];
+    // 1 = vegg, 0 = åpent. Lages på nytt for hver labyrint.
+    let MAP = [];
+    let explored = [];
+    const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+
+    // Tilfeldig labyrint der det alltid finnes nøyaktig én vei mellom to steder
+    function makeMaze(size) {
+      const map = Array.from({ length: size }, () => Array(size).fill(1));
+      const stack = [[1, 1]];
+      map[1][1] = 0;
+      while (stack.length) {
+        const [cx, cy] = stack[stack.length - 1];
+        const open = DIRS.filter(([dx, dy]) => map[cy + dy * 2]?.[cx + dx * 2] === 1);
+        if (!open.length) { stack.pop(); continue; }
+        const [dx, dy] = open[Math.floor(Math.random() * open.length)];
+        map[cy + dy][cx + dx] = 0;
+        map[cy + dy * 2][cx + dx * 2] = 0;
+        stack.push([cx + dx * 2, cy + dy * 2]);
+      }
+      return map;
+    }
+
+    // Alle åpne ruter sortert etter avstand fra (sx, sy), med peker tilbake mot start
+    function explore(sx, sy) {
+      const first = { x: Math.floor(sx), y: Math.floor(sy), prev: null };
+      const seen = new Set([first.y * MAP.length + first.x]);
+      const cells = [first];
+      for (const c of cells) {
+        for (const [dx, dy] of DIRS) {
+          const x = c.x + dx, y = c.y + dy, key = y * MAP.length + x;
+          if (isWall(x, y) || seen.has(key)) continue;
+          seen.add(key);
+          cells.push({ x, y, prev: c });
+        }
+      }
+      return cells;
+    }
+
+    // Korteste vei som liste av ruter, inkludert start og mål
+    function findRoute(from, to) {
+      const tx = Math.floor(to.x), ty = Math.floor(to.y);
+      const route = [];
+      let c = explore(from.x, from.y).find((k) => k.x === tx && k.y === ty);
+      for (; c; c = c.prev) route.unshift(c);
+      return route;
+    }
+
+    function canSee(a, b) {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      return dist < 0.001 || castRay(a.x, a.y, dx / dist, dy / dist) >= dist;
+    }
 
     let w = 0, h = 0, renderW = 0, renderH = 0;
     function resize() {
@@ -270,7 +309,9 @@
       score: 0,
       wave: 1,
       hp: 100,
-      player: { x: 6, y: 4.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0 },
+      goal: { x: 1.5, y: 1.5, isGoal: true },
+      monstersLeft: 0,
+      player: { x: 1.5, y: 1.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0 },
       movePad: { active: false, id: null, ox: 0, oy: 0, dx: 0, dy: 0 },
       lookPad: { active: false, id: null, lastX: 0 },
       firing: false,
@@ -287,24 +328,50 @@
       return MAP[my][mx] === 1;
     }
 
+    // Ny labyrint: start i hjørnet, målet i ruta lengst unna
+    function startMaze() {
+      MAP = makeMaze(Math.min(19, 7 + state.wave * 2));
+      explored = MAP.map((row) => row.map(() => false));
+      const p = state.player;
+      p.x = 1.5;
+      p.y = 1.5;
+      p.angle = isWall(2.5, 1.5) ? Math.PI / 2 : 0;
+      const far = explore(p.x, p.y).pop();
+      state.goal = { x: far.x + 0.5, y: far.y + 0.5, isGoal: true };
+      state.hearts = [];
+      state.monsters = [];
+      state.monstersLeft = 1 + state.wave;
+      state.spawnTimer = 1.5;
+    }
+
+    // Setter neste monster på veien mot målet, minst fire ruter fram og ute av syne
     function spawnMonster() {
-      let x = 2, y = 2;
-      for (let tries = 0; tries < 20; tries++) {
-        const tx = 1.5 + Math.random() * (MAP[0].length - 3);
-        const ty = 1.5 + Math.random() * (MAP.length - 3);
-        if (!isWall(tx, ty) && Math.hypot(tx - state.player.x, ty - state.player.y) > 2.6) {
-          x = tx; y = ty; break;
-        }
-      }
-      const isBrute = state.wave >= 2 && Math.random() < 0.25;
+      const spot = findRoute(state.player, state.goal).slice(4, -1)
+        .find((c) => !canSee(state.player, { x: c.x + 0.5, y: c.y + 0.5 }));
+      if (!spot) return false;
+      const isBrute = state.wave >= 3 && Math.random() < 0.25;
       state.monsters.push({
-        x, y,
+        x: spot.x + 0.5,
+        y: spot.y + 0.5,
         love: 0,
         maxLove: isBrute ? 5 : 3,
-        speed: (isBrute ? 0.95 : 1.35) + state.wave * 0.08,
+        speed: Math.min(1.5, (isBrute ? 0.7 : 0.9) + state.wave * 0.05),
         isBrute,
+        awake: false,
         converted: false,
         convertTimer: 0
+      });
+      return true;
+    }
+
+    // Holder litt avstand til veggene, og stopper mot monstre som sperrer veien
+    function canStand(x, y) {
+      const r = 0.2;
+      if (isWall(x - r, y - r) || isWall(x + r, y - r) || isWall(x - r, y + r) || isWall(x + r, y + r)) return false;
+      const p = state.player;
+      return !state.monsters.some((m) => {
+        const d = Math.hypot(m.x - x, m.y - y);
+        return !m.converted && d < 0.6 && d < Math.hypot(m.x - p.x, m.y - p.y);
       });
     }
 
@@ -313,13 +380,10 @@
       state.score = 0;
       state.wave = 1;
       state.hp = 100;
-      state.player = { x: 6, y: 4.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0 };
-      state.hearts = [];
-      state.monsters = [];
-      state.spawnTimer = 0.5;
+      state.player = { x: 1.5, y: 1.5, angle: 0, speed: 3.1, heartCd: 0, pulseCd: 0, recoil: 0, bob: 0 };
       state.pulseFlash = 0;
       state.hurtFlash = 0;
-      for (let i = 0; i < 4; i++) spawnMonster();
+      startMaze();
       syncHud();
       overlay.classList.add('hidden');
       showQuip(QUIPS[0]);
@@ -446,6 +510,70 @@
       targetCtx.restore();
     }
 
+    function drawSprite(m, screenX, dist) {
+      if (m.isGoal) {
+        const pulse = 1 + Math.sin(performance.now() / 250) * 0.08;
+        drawHeartSprite(offCtx, screenX, renderH * 0.54, Math.min(renderH * 0.6, (renderH * 0.5) / dist) * pulse, '#ffd23f', '#fff6cf');
+        return;
+      }
+
+      // Hjerter i lufta har levetid, det har ikke monstre
+      if (m.life !== undefined) {
+        const heartSize = Math.min(renderH * 0.22, (renderH * 0.2) / dist);
+        drawHeartSprite(offCtx, screenX, renderH * 0.54, heartSize, '#ff69b4', '#ffe3f3');
+        return;
+      }
+
+      const size = Math.min(renderH * 0.9, (renderH * 0.75) / dist) * (m.isBrute ? 1.25 : 1);
+
+      const ratio = m.love / m.maxLove;
+      const bodyColor = m.converted ? '#ff9ee0' : (ratio > 0.5 ? '#ff4da6' : (m.isBrute ? '#9b2cff' : '#d6284f'));
+
+      offCtx.fillStyle = bodyColor;
+      offCtx.beginPath();
+      offCtx.arc(screenX, renderH * 0.54, size * 0.36, 0, Math.PI * 2);
+      offCtx.fill();
+
+      // Øyne / hjerte-indikator
+      offCtx.fillStyle = '#fff';
+      offCtx.beginPath();
+      offCtx.arc(screenX - size * 0.12, renderH * 0.5, size * 0.07, 0, Math.PI * 2);
+      offCtx.arc(screenX + size * 0.12, renderH * 0.5, size * 0.07, 0, Math.PI * 2);
+      offCtx.fill();
+
+      // Kjærlighetsmåler over monsteret
+      offCtx.fillStyle = 'rgba(0,0,0,0.6)';
+      offCtx.fillRect(screenX - size * 0.3, renderH * 0.5 - size * 0.52, size * 0.6, 5);
+      offCtx.fillStyle = '#ff69b4';
+      offCtx.fillRect(screenX - size * 0.3, renderH * 0.5 - size * 0.52, size * 0.6 * ratio, 5);
+    }
+
+    // Minikart over det du har utforsket
+    function drawMinimap() {
+      const cell = Math.max(5, Math.floor(Math.min(w, h) * 0.2 / MAP.length));
+      const size = cell * MAP.length;
+      const x0 = w - size - 14, y0 = 56;
+      ctx.fillStyle = 'rgba(20, 8, 28, 0.7)';
+      ctx.fillRect(x0 - 4, y0 - 4, size + 8, size + 8);
+      for (let y = 0; y < MAP.length; y++) {
+        for (let x = 0; x < MAP.length; x++) {
+          if (!explored[y][x]) continue;
+          ctx.fillStyle = MAP[y][x] ? '#a8407c' : '#3b1f48';
+          ctx.fillRect(x0 + x * cell, y0 + y * cell, cell, cell);
+        }
+      }
+      drawHeartSprite(ctx, x0 + state.goal.x * cell, y0 + (state.goal.y + 0.2) * cell, cell * 1.5, '#ffd23f');
+      const p = state.player;
+      const px = x0 + p.x * cell, py = y0 + p.y * cell;
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.moveTo(px + Math.cos(p.angle) * cell, py + Math.sin(p.angle) * cell);
+      ctx.lineTo(px + Math.cos(p.angle + 2.5) * cell * 0.8, py + Math.sin(p.angle + 2.5) * cell * 0.8);
+      ctx.lineTo(px + Math.cos(p.angle - 2.5) * cell * 0.8, py + Math.sin(p.angle - 2.5) * cell * 0.8);
+      ctx.fill();
+    }
+
+    startMaze();
     let last = performance.now();
     function loop(now) {
       const dt = Math.min((now - last) / 1000, 0.05);
@@ -469,8 +597,8 @@
         if (moveMag > 0.05) {
           const vx = (Math.cos(p.angle) * fwd - Math.sin(p.angle) * strafe) * p.speed * dt;
           const vy = (Math.sin(p.angle) * fwd + Math.cos(p.angle) * strafe) * p.speed * dt;
-          if (!isWall(p.x + vx * 1.4, p.y)) p.x += vx;
-          if (!isWall(p.x, p.y + vy * 1.4)) p.y += vy;
+          if (canStand(p.x + vx, p.y)) p.x += vx;
+          if (canStand(p.x, p.y + vy)) p.y += vy;
           p.bob += dt * 9;
         }
 
@@ -488,6 +616,7 @@
             if (!m.converted && Math.hypot(m.x - hrt.x, m.y - hrt.y) < 0.55) {
               state.hearts.splice(i, 1);
               m.love += 1;
+              m.awake = true;
               playTone(520 + m.love * 90, 'sine', 0.1, 0.07);
               if (m.love >= m.maxLove) {
                 m.converted = true;
@@ -502,11 +631,13 @@
           }
         }
 
-        // Monstre
-        state.spawnTimer -= dt;
-        if (state.spawnTimer <= 0 && state.monsters.length < 10 + state.wave * 2) {
-          spawnMonster();
-          state.spawnTimer = Math.max(0.9, 2.6 - state.wave * 0.15);
+        // Monstre: aldri mer enn ett om gangen
+        if (!state.monsters.length && state.monstersLeft > 0) {
+          state.spawnTimer -= dt;
+          if (state.spawnTimer <= 0 && spawnMonster()) {
+            state.monstersLeft -= 1;
+            state.spawnTimer = 1.5;
+          }
         }
 
         for (let i = state.monsters.length - 1; i >= 0; i--) {
@@ -519,27 +650,50 @@
           const dx = p.x - m.x;
           const dy = p.y - m.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 0.75) {
-            const nx = m.x + (dx / dist) * m.speed * dt;
-            const ny = m.y + (dy / dist) * m.speed * dt;
-            if (!isWall(nx, m.y)) m.x = nx;
-            if (!isWall(m.x, ny)) m.y = ny;
+          const seesPlayer = canSee(m, p);
+          // Monsteret står stille til det ser deg på nært hold
+          if (seesPlayer && dist < 6) m.awake = true;
+          if (!m.awake) continue;
+          if (dist > 0.75 || !seesPlayer) {
+            // Rett mot spilleren når det ser deg, ellers rute for rute rundt hjørnene
+            let tx = p.x, ty = p.y;
+            if (!seesPlayer) {
+              const next = findRoute(m, p)[1];
+              if (next) { tx = next.x + 0.5; ty = next.y + 0.5; }
+            }
+            const td = Math.hypot(tx - m.x, ty - m.y);
+            const step = Math.min(td, m.speed * dt);
+            if (td > 0) { m.x += ((tx - m.x) / td) * step; m.y += ((ty - m.y) / td) * step; }
           } else {
-            state.hp -= 14 * dt;
+            state.hp -= 8 * dt;
             state.hurtFlash = Math.max(state.hurtFlash, 0.35);
             if (state.hp <= 0) {
               state.running = false;
               bestScore = Math.max(bestScore, state.score);
               localStorage.setItem(BEST_KEY, String(bestScore));
               titleEl.textContent = 'SLÅTT UT AV KJÆRLIGHET';
-              descEl.textContent = `Bølge ${state.wave} · ${state.score} poeng (Rekord: ${bestScore}).`;
+              descEl.textContent = `Labyrint ${state.wave} · ${state.score} poeng (Rekord: ${bestScore}).`;
               startBtn.textContent = 'Prøv igjen';
               overlay.classList.remove('hidden');
             }
           }
         }
 
-        state.wave = 1 + Math.floor(state.score / 180);
+        // Husk hvor spilleren har vært, til minikartet
+        for (let y = -1; y <= 1; y++) {
+          for (let x = -1; x <= 1; x++) explored[Math.floor(p.y) + y][Math.floor(p.x) + x] = true;
+        }
+
+        // Framme ved gullhjertet: videre til neste labyrint
+        if (state.running && Math.hypot(state.goal.x - p.x, state.goal.y - p.y) < 0.6) {
+          state.score += 100;
+          state.hp = Math.min(100, state.hp + 30);
+          state.wave += 1;
+          startMaze();
+          showQuip(`Du fant gullhjertet! Labyrint ${state.wave}`);
+          playTone(660, 'triangle', 0.2, 0.09);
+          setTimeout(() => playTone(990, 'triangle', 0.3, 0.09), 120);
+        }
         bestScore = Math.max(bestScore, state.score);
         syncHud();
       }
@@ -569,16 +723,20 @@
         const eyeX = Math.cos(rayAngle);
         const eyeY = Math.sin(rayAngle);
         const dist = castRay(p.x, p.y, eyeX, eyeY);
+        // Gjør vegger i den ene retningen mørkere, så hjørnene synes
+        const hitY = p.y + eyeY * dist;
+        const hitX = p.x + eyeX * dist;
+        const alongX = Math.abs(hitY - Math.round(hitY)) < Math.abs(hitX - Math.round(hitX));
         const corrDist = Math.max(0.15, dist * Math.cos(rayAngle - p.angle));
         depthBuf[col] = corrDist;
         const wallH = Math.min(renderH * 1.4, renderH / corrDist);
-        const shade = Math.max(35, Math.min(220, Math.floor(240 / (1 + corrDist * 0.25))));
+        const shade = Math.floor(Math.max(35, Math.min(220, 240 / (1 + corrDist * 0.25))) * (alongX ? 0.72 : 1));
         offCtx.fillStyle = `rgb(${shade}, ${Math.floor(shade * 0.35)}, ${Math.floor(shade * 0.72)})`;
         offCtx.fillRect(col, (renderH - wallH) * 0.5, 1, wallH);
       }
 
-      // Tegn monstre og hjerter (sortert bakfra)
-      const sorted = [...state.monsters, ...state.hearts].sort((a, b) =>
+      // Tegn mål, monstre og hjerter (sortert bakfra)
+      const sorted = [state.goal, ...state.monsters, ...state.hearts].sort((a, b) =>
         Math.hypot(b.x - p.x, b.y - p.y) - Math.hypot(a.x - p.x, a.y - p.y)
       );
       for (const m of sorted) {
@@ -591,38 +749,22 @@
         if (Math.abs(ang) > fov * 0.65 || dist < 0.35) continue;
 
         const screenX = (0.5 + ang / fov) * renderW;
-        const colIdx = Math.max(0, Math.min(renderW - 1, Math.floor(screenX)));
-        if (depthBuf[colIdx] < dist - 0.2) continue;
+        const depth = dist * Math.cos(ang);
 
-        // Hjerter i lufta har levetid, det har ikke monstre
-        if (m.life !== undefined) {
-          const heartSize = Math.min(renderH * 0.22, (renderH * 0.2) / dist);
-          drawHeartSprite(offCtx, screenX, renderH * 0.54, heartSize, '#ff69b4', '#ffe3f3');
-          continue;
+        // Vis bare kolonnene der figuren er nærmere enn veggen
+        const reach = renderH * 0.75 / dist;
+        const from = Math.max(0, Math.floor(screenX - reach));
+        const to = Math.min(renderW, Math.ceil(screenX + reach));
+        offCtx.save();
+        offCtx.beginPath();
+        for (let col = from; col < to; col++) {
+          const start = col;
+          while (col < to && depthBuf[col] > depth) col++;
+          if (col > start) offCtx.rect(start, 0, col - start, renderH);
         }
-
-        const size = Math.min(renderH * 0.9, (renderH * 0.75) / dist) * (m.isBrute ? 1.25 : 1);
-
-        const ratio = m.love / m.maxLove;
-        const bodyColor = m.converted ? '#ff9ee0' : (ratio > 0.5 ? '#ff4da6' : (m.isBrute ? '#9b2cff' : '#d6284f'));
-
-        offCtx.fillStyle = bodyColor;
-        offCtx.beginPath();
-        offCtx.arc(screenX, renderH * 0.54, size * 0.36, 0, Math.PI * 2);
-        offCtx.fill();
-
-        // Øyne / hjerte-indikator
-        offCtx.fillStyle = '#fff';
-        offCtx.beginPath();
-        offCtx.arc(screenX - size * 0.12, renderH * 0.5, size * 0.07, 0, Math.PI * 2);
-        offCtx.arc(screenX + size * 0.12, renderH * 0.5, size * 0.07, 0, Math.PI * 2);
-        offCtx.fill();
-
-        // Kjærlighetsmåler over monsteret
-        offCtx.fillStyle = 'rgba(0,0,0,0.6)';
-        offCtx.fillRect(screenX - size * 0.3, renderH * 0.5 - size * 0.52, size * 0.6, 5);
-        offCtx.fillStyle = '#ff69b4';
-        offCtx.fillRect(screenX - size * 0.3, renderH * 0.5 - size * 0.52, size * 0.6 * ratio, 5);
+        offCtx.clip();
+        drawSprite(m, screenX, dist);
+        offCtx.restore();
       }
 
       // Skalér opp til full skjerm
@@ -640,6 +782,7 @@
       }
 
       // Førstepersons hjerte-kanon i bunnen
+      if (state.running) drawMinimap();
       const bobY = Math.sin(p.bob) * 8;
       const recoilY = p.recoil * 22;
       drawHeartSprite(ctx, w * 0.5, h - 54 + bobY + recoilY, 72, '#ff3b9a', '#ffd1ea');
